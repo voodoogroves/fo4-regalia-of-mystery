@@ -10,11 +10,12 @@ Specs and working docs are in `docs/`.
 
 - [`docs/build-spec.md`](docs/build-spec.md): decisions, current state, how to build.
 - [`docs/next-steps.md`](docs/next-steps.md): open work.
+- [`docs/future-ideas.md`](docs/future-ideas.md): parked ideas for later releases.
 - [`docs/release-page.md`](docs/release-page.md): upload settings, page text, screenshots, last checks.
 - [`docs/release-readme.txt`](docs/release-readme.txt): the readme packed into the zip.
 - The other files in `docs/` are history.
 
-`build/xedit/` holds the xEdit scripts (`BuildRegalia.pas` builds the mod), `build/art/` the texture tools, `build/package.py` makes the release zip. Game assets and built plugins are never committed.
+`build/xedit/` holds the xEdit scripts (`BuildRegalia.pas` builds the mod), `build/art/` the texture tools, `build/package.py` makes the release zip. `work/` is git-ignored: renders and proofs go in `work/renders/<topic>/`, never `~/Downloads`. Game assets and built plugins are never committed.
 
 ## Licence
 

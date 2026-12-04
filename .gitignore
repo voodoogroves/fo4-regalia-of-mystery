@@ -43,3 +43,6 @@ xe.log
 # Python bytecode
 __pycache__/
 *.pyc
+
+# local work: renders, proofs, throwaway scripts (never committed; Rhodes docs/decisions.md, 2026-12-04)
+/work/
