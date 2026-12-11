@@ -788,6 +788,9 @@ begin
 
   mswp := MakeSwap('MoM_MSWP_GarbStripes', 'Clothes\SlinkyDress\SequinDress.BGSM', 'Clothes\GarbOfMysteries\GarbOfMysteries.BGSM');
   if not Assigned(mswp) then Exit;
+  // The dress mesh draws the leggings and long sleeves as a SKIN shape: swap the skin material (female, male) for the black weave (make_weave.py).
+  if not SetSub(mswp, 1, 'Actors\Character\BaseHumanFemale\BaseHumanFemaleSkin.BGSM', 'Clothes\GarbOfMysteries\GarbBlackWeave.BGSM') then Exit;
+  if not SetSub(mswp, 2, 'Actors\Character\BaseHumanMale\BaseHumanSkin.BGSM', 'Clothes\GarbOfMysteries\GarbBlackWeave.BGSM') then Exit;
   arma := MakeAddon($0011A27A, 'MoM_ARMA_Garb', mswp);      // AAClothesSequinDress
   if not Assigned(arma) then Exit;
   armo := CopyAs(Van($0011A27B), 'MoM_ARMO_Garb');          // ClothesSequinDress
