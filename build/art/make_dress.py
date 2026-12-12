@@ -29,6 +29,7 @@ GAIN = 1.60                  # lifts the dark base (mean luminance about 0.25) t
 CAP = 0.72                   # caps the brightest sparkle
 SHOE_U, SHOE_V = 0.825, 0.165   # the SHOE shape sits in the lower right corner of the band region (u >= 0.825, v >= 0.165): leave it alone
 CHARCOAL = (0.97, 1.00, 1.00); CHARCOAL_GAIN = 0.50; CHARCOAL_CAP = 0.30   # darker body; the cap keeps the sequin sparkle from lightening it     # body: neutral charcoal (navy blue cast removed)
+SHOE = (0.90, 0.95, 1.00); SHOE_GAIN = 0.35; SHOE_CAP = 0.10   # shoes: near-black leather (black weave leggings, 2026-12-11)
 CREAM = (0.92, 0.84, 0.68); CREAM_GAIN = 3.4; CREAM_CAP = 0.95   # top band: pale cream-gold, the folds stay as shading
 # TATTERED variant (--tattered, 2026-11-24): the broken form of the Garb. It must STAND OUT (Chris): the chevrons stay, in a faded olive green, on a worn brownish body
 # with a dirty tan cowl, and procedural grime (value noise, heavier toward the hem). Same layout and geometry as the Garb, so the two read as the same dress.
@@ -71,9 +72,10 @@ def make_zones(a):
     a strip of small parts (zip, shoes) on the right that is left alone."""
     def zone(u, v):
         if v < 0.225:
-            if u >= 0.985 or (u >= SHOE_U and v >= SHOE_V): return None
+            if u >= 0.985: return None
+            if u >= SHOE_U and v >= SHOE_V: return 'shoe'
             return 'band'
-        if u > 0.83: return None
+        if u > 0.83: return 'shoe' if u < 0.985 else None
         d = abs(u - a.uc)
         if d <= a.uspan:
             centre = a.y0 + a.slope * (a.uspan - d)        # V pointing down: lowest (largest v) at the centre line
@@ -140,14 +142,44 @@ def endpoint_transform(out, o, fn):
         if n0 > n1: n0, n1 = n1, n0; idx = mg.permute(idx, {0: 1, 1: 0, 2: 2, 3: 3})
     struct.pack_into('<HHI', out, o, n0, n1, idx)
 
+# FLAT (the Garb, not the tattered dress; 2026-12-11): the body is a plain dark cloth, not a sequin dress. Pixels brighter than the block's
+# median are pulled down to it (that removes the painted-in sequin dots), and at the two sharpest mip levels a plain-weave factor is
+# multiplied in (make_weave.py's tile, 8 texels a side at mip 0). The specular dots live in the _s map: the Garb's material points at
+# GarbBlackWeave_s.dds, a flat one (see main).
+FLAT = True
+FLAT_CEIL = 84
+_wspec = importlib.util.spec_from_file_location('make_weave', os.path.join(here, 'make_weave.py'))
+mw = importlib.util.module_from_spec(_wspec); _wspec.loader.exec_module(mw)
+_H = mw.height_tile(8)
+_WT = {m: mw.down(_H, 8 >> m) for m in (0, 1)}
+def weave_factor(tile, x, y):
+    t = len(tile); h = tile[y % t][x % t]
+    return 0.72 + 0.55 * (h - 0.55) / 0.45
+
+def flat_body_block(out, o, bx, by, mip, body_fn, weave=True):
+    px = decode_block(bytes(out[o:o + 8]))
+    lm = lambda p: 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]
+    cap = FLAT_CEIL      # source luminance above this is a painted sequin dot (they are 3 to 6 texels wide, so a block median would keep them)
+    new = []
+    for k, p in enumerate(px):
+        l = lm(p)
+        if l > cap and l > 0: p = tuple(int(c * cap / l) for c in p)
+        p = body_fn(p)
+        if weave and mip in _WT:
+            f = weave_factor(_WT[mip], bx * 4 + (k & 3), by * 4 + (k >> 2)); p = tuple(max(0, min(255, int(round(c * f)))) for c in p)
+        new.append(p)
+    out[o:o + 8] = encode_block(new)
+
 def paint_level(data, w, h, zone, a, debug=False):
     """Recolour one mip level. Blocks wholly inside a stripe or wholly outside are recoloured by their endpoints (keeps the sparkle);
     blocks the stripe EDGE crosses are decoded, blended per pixel by anti-aliased coverage, and re-encoded: smooth edges at every mip.
     With GRIME (the tattered variant) a smooth brightness factor, evaluated at the block centre, modulates every tone."""
     out = bytearray(data)
     bw, bh = max(1, (w + 3) // 4), max(1, (h + 3) // 4)
-    counts = {'stripe': 0, 'band': 0, 'body': 0, 'edge': 0}
+    counts = {'stripe': 0, 'band': 0, 'body': 0, 'edge': 0, 'shoe': 0}
     ps = 1.0 / max(w, 4); hd = 2.9 * ps
+    mip = 0
+    while (2048 >> mip) > w: mip += 1
     for by in range(bh):
         for bx in range(bw):
             u = min(1.0, (bx * 4 + 2) / max(w, 4)); v = min(1.0, (by * 4 + 2) / max(h, 4))
@@ -160,11 +192,17 @@ def paint_level(data, w, h, zone, a, debug=False):
             body_fn = lambda x: tone(x, CHARCOAL, CHARCOAL_GAIN * f, CHARCOAL_CAP)
             stripe_fn = lambda x: tone(x, TINT, GAIN * f, CAP)
             cream_fn = lambda x: tone(x, CREAM, CREAM_GAIN * f, CREAM_CAP)
+            if z == 'shoe':        # the shoes (and their straps and soles) are black leather, no sparkle
+                endpoint_transform(out, o, lambda x: tone(x, SHOE, SHOE_GAIN, SHOE_CAP)); counts['shoe'] += 1; continue
             if z == 'band':
-                endpoint_transform(out, o, cream_fn); counts['band'] += 1; continue
+                (flat_body_block(out, o, bx, by, mip, cream_fn, False) if FLAT else endpoint_transform(out, o, cream_fn)); counts['band'] += 1; continue
             sd = stripe_sd(u, v, a)
-            if sd > hd + ps: endpoint_transform(out, o, body_fn); counts['body'] += 1
-            elif sd < -(hd + ps): endpoint_transform(out, o, stripe_fn); counts['stripe'] += 1
+            if sd > hd + ps:
+                if FLAT: flat_body_block(out, o, bx, by, mip, body_fn)
+                else: endpoint_transform(out, o, body_fn)
+                counts['body'] += 1
+            elif sd < -(hd + ps):
+                (flat_body_block(out, o, bx, by, mip, stripe_fn, False) if FLAT else endpoint_transform(out, o, stripe_fn)); counts['stripe'] += 1
             else:
                 px = decode_block(bytes(out[o:o + 8])); newpx = []
                 for k, p in enumerate(px):
@@ -184,9 +222,9 @@ def main():
     ap.add_argument('--debug-uv', action='store_true', help='write a UV test texture (coloured columns and light-to-dark rows) instead of the recolour')
     ap.add_argument('--tint', default=None, help='r,g,b fractions, e.g. 0.30,0.74,0.10 for the brighter kelly green'); ap.add_argument('--gain', type=float, default=None); ap.add_argument('--cap', type=float, default=None)
     a = ap.parse_args(); out = os.path.abspath(a.out)
-    global TINT, GAIN, CAP, CHARCOAL, CHARCOAL_GAIN, CHARCOAL_CAP, CREAM, CREAM_GAIN, CREAM_CAP, GRIME
+    global TINT, GAIN, CAP, CHARCOAL, CHARCOAL_GAIN, CHARCOAL_CAP, CREAM, CREAM_GAIN, CREAM_CAP, GRIME, FLAT
     if a.tattered:
-        GRIME = True; TINT = TATTERED['TINT']; GAIN = TATTERED['GAIN']; CAP = TATTERED['CAP']; CHARCOAL = TATTERED['CHARCOAL']; CHARCOAL_GAIN = TATTERED['CHARCOAL_GAIN']; CHARCOAL_CAP = TATTERED['CHARCOAL_CAP']; CREAM = TATTERED['CREAM']; CREAM_GAIN = TATTERED['CREAM_GAIN']; CREAM_CAP = TATTERED['CREAM_CAP']
+        GRIME = True; FLAT = False; TINT = TATTERED['TINT']; GAIN = TATTERED['GAIN']; CAP = TATTERED['CAP']; CHARCOAL = TATTERED['CHARCOAL']; CHARCOAL_GAIN = TATTERED['CHARCOAL_GAIN']; CHARCOAL_CAP = TATTERED['CHARCOAL_CAP']; CREAM = TATTERED['CREAM']; CREAM_GAIN = TATTERED['CREAM_GAIN']; CREAM_CAP = TATTERED['CREAM_CAP']
     if a.tint: TINT = tuple(float(x) for x in a.tint.split(','))
     if a.gain is not None: GAIN = a.gain
     if a.cap is not None: CAP = a.cap
@@ -199,7 +237,7 @@ def main():
     magic, size, flags, h, w, pitch, depth, mips = struct.unpack('<4sIIIIIII', dds[:32])
     if magic != b'DDS ' or dds[84:88] != b'DX10' or struct.unpack('<I', dds[128:132])[0] not in (71, 72): raise SystemExit('unexpected texture format')
     hdr = 148; body = dds[hdr:]; zone = make_zones(a)
-    res = bytearray(); off = 0; total = {'stripe': 0, 'band': 0, 'body': 0, 'edge': 0}; level_dump = {}
+    res = bytearray(); off = 0; total = {'stripe': 0, 'band': 0, 'body': 0, 'edge': 0, 'shoe': 0}; level_dump = {}
     for m in range(mips):
         lw, lh = max(1, w >> m), max(1, h >> m)
         sz = max(1, (lw + 3) // 4) * max(1, (lh + 3) // 4) * 8
@@ -208,7 +246,7 @@ def main():
         for k in n: total[k] += n[k]
     if off != len(body): raise SystemExit('size mismatch')
     open(os.path.join(out, 'Textures/Clothes/GarbOfMysteries/%s_d.dds' % a.name), 'wb').write(dds[:hdr] + bytes(res))
-    open(os.path.join(out, 'Materials/Clothes/GarbOfMysteries/%s.BGSM' % a.name), 'wb').write(mg.patch_bgsm(bgsm, OLD_TEX, 'Clothes/GarbOfMysteries/%s_d.dds' % a.name))
+    open(os.path.join(out, 'Materials/Clothes/GarbOfMysteries/%s.BGSM' % a.name), 'wb').write((lambda b: b if a.tattered else mg.patch_bgsm(b, 'Clothes/SlinkyDress/SlinkySequinDress_s.dds', 'Clothes/GarbOfMysteries/GarbBlackWeave_s.dds'))(mg.patch_bgsm(bgsm, OLD_TEX, 'Clothes/GarbOfMysteries/%s_d.dds' % a.name)))
     o2, s2, w2, h2 = level_dump[2]
     A = mg.decode_bc1_mip0(body[o2:o2 + s2], w2, h2); B = mg.decode_bc1_mip0(bytes(res)[o2:o2 + s2], w2, h2)
     mg.write_png(os.path.join(out, 'preview/original.png'), w2, h2, A); mg.write_png(os.path.join(out, 'preview/' + ('uvdebug.png' if a.debug_uv else 'garb.png')), w2, h2, B)
